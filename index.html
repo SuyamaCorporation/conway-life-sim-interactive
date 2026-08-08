@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>コンウェイのライフモデルインタラクティブ探索</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    #gameCanvas { cursor: crosshair; display: block; image-rendering: pixelated; }
+    input[type=range] { accent-color: #22d3ee; }
+  </style>
+</head>
+<body class="bg-gray-950 text-gray-100 min-h-screen flex flex-col items-center py-6 px-4">
+  <h1 class="text-2xl font-bold mb-1 text-cyan-300">コンウェイのライフゲーム インタラクティブ探索</h1>
+  <p class="text-gray-400 text-sm mb-4">セルをクリックして生死を切替 — 進化のパターンを観察しよう</p>
+
+  <div class="flex flex-col lg:flex-row gap-6 w-full max-w-5xl">
+    <div class="flex-1 flex justify-center">
+      <canvas id="gameCanvas" width="500" height="500"
+        class="border border-gray-700 rounded-lg shadow-2xl"
+        aria-label="ライフゲームグリッドキャンバス"></canvas>
+    </div>
+
+    <div class="w-full lg:w-72 bg-gray-900 rounded-xl p-5 space-y-4 border border-gray-800">
+
+      <!-- Stats -->
+      <div class="bg-gray-800 rounded-lg p-3 grid grid-cols-2 gap-2 text-center">
+        <div>
+          <div class="text-xs text-gray-400">世代</div>
+          <div id="genCount" class="text-xl font-mono text-cyan-300">0</div>
+        </div>
+        <div>
+          <div class="text-xs text-gray-400">生存セル</div>
+          <div id="aliveCount" class="text-xl font-mono text-emerald-300">0</div>
+        </div>
+      </div>
+
+      <!-- Play controls -->
+      <div class="flex gap-2">
+        <button id="playBtn" aria-label="再生/一時停止"
+          class="flex-1 bg-cyan-800 hover:bg-cyan-700 py-2 rounded text-sm font-bold transition-colors">
+          ▶ 再生
+        </button>
+        <button id="stepBtn" aria-label="1ステップ送り"
+          class="flex-1 bg-gray-700 hover:bg-gray-600 py-2 rounded text-sm font-bold transition-colors">
+          ⏭ 1step
+        </button>
+      </div>
+
+      <!-- Speed -->
+      <div>
+        <label class="block text-xs text-gray-400 mb-1">
+          速度 = <span id="speedVal">5</span> gen/s
+        </label>
+        <input type="range" id="speed" min="1" max="30" step="1" value="5"
+          aria-label="シミュレーション速度スライダー" class="w-full">
+      </div>
+
+      <!-- Preset -->
+      <div>
+        <label class="block text-xs text-gray-400 mb-1">プリセット</label>
+        <select id="preset" aria-label="パターンプリセット選択"
+          class="w-full bg-gray-800 border border-gray-700 rounded px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500">
+          <option value="glider">グライダー</option>
+          <option value="pulsar">パルサー</option>
+          <option value="rpentomino">R-ペントミノ</option>
+          <option value="random">ランダム</option>
+        </select>
+        <button id="loadPreset" aria-label="プリセット読み込み"
+          class="mt-1 w-full bg-indigo-800 hover:bg-indigo-700 py-1.5 rounded text-sm transition-colors">
+          読み込む
+        </button>
+      </div>
+
+      <!-- Actions -->
+      <div class="flex gap-2">
+        <button id="clearBtn" aria-label="グリッドをクリア"
+          class="flex-1 bg-rose-900 hover:bg-rose-800 py-2 rounded text-sm font-bold transition-colors">
+          クリア
+        </button>
+        <button id="randomBtn" aria-label="ランダム配置"
+          class="flex-1 bg-amber-800 hover:bg-amber-700 py-2 rounded text-sm font-bold transition-colors">
+          ランダム
+        </button>
+      </div>
+
+      <div class="text-xs text-gray-500 pt-2 border-t border-gray-700">
+        クリック: セルON/OFF<br>
+        ドラッグ: 連続ON
+      </div>
+    </div>
+  </div>
+
+  <script>
+  (() => {
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const W = canvas.width, H = canvas.height;
+    const COLS = 50, ROWS = 50;
+    const CELL_W = W / COLS, CELL_H = H / ROWS;
+
+    let grid = new Uint8Array(COLS * ROWS);
+    let next = new Uint8Array(COLS * ROWS);
+    let generation = 0;
+    let playing = false;
+    let lastTime = 0;
+    let animId = null;
+    let mouseDown = false;
+    let drawValue = 1;
+
+    function idx(x, y) { return y * COLS + x; }
+
+    function countNeighbors(x, y) {
+      let count = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = (x + dx + COLS) % COLS;
+          const ny = (y + dy + ROWS) % ROWS;
+          count += grid[idx(nx, ny)];
+        }
+      }
+      return count;
+    }
+
+    function step() {
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          const n = countNeighbors(x, y);
+          const alive = grid[idx(x, y)];
+          next[idx(x, y)] = (alive && (n === 2 || n === 3)) || (!alive && n === 3) ? 1 : 0;
+        }
+      }
+      [grid, next] = [next, grid];
+      generation++;
+    }
+
+    function countAlive() {
+      let c = 0;
+      for (let i = 0; i < grid.length; i++) c += grid[i];
+      return c;
+    }
+
+    function render() {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, W, H);
+
+      // Grid lines
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 0.5;
+      for (let x = 0; x <= COLS; x++) {
+        ctx.beginPath(); ctx.moveTo(x * CELL_W, 0); ctx.lineTo(x * CELL_W, H); ctx.stroke();
+      }
+      for (let y = 0; y <= ROWS; y++) {
+        ctx.beginPath(); ctx.moveTo(0, y * CELL_H); ctx.lineTo(W, y * CELL_H); ctx.stroke();
+      }
+
+      // Cells
+      ctx.fillStyle = '#22d3ee';
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          if (grid[idx(x, y)]) {
+            ctx.fillRect(x * CELL_W + 1, y * CELL_H + 1, CELL_W - 1, CELL_H - 1);
+          }
+        }
+      }
+
+      document.getElementById('genCount').textContent = generation;
+      document.getElementById('aliveCount').textContent = countAlive();
+    }
+
+    function loop(timestamp) {
+      const speed = parseInt(document.getElementById('speed').value);
+      const interval = 1000 / speed;
+      if (timestamp - lastTime >= interval) {
+        step();
+        render();
+        lastTime = timestamp;
+      }
+      animId = requestAnimationFrame(loop);
+    }
+
+    const playBtn = document.getElementById('playBtn');
+    playBtn.addEventListener('click', () => {
+      playing = !playing;
+      if (playing) {
+        playBtn.textContent = '⏸ 停止';
+        lastTime = performance.now();
+        animId = requestAnimationFrame(loop);
+      } else {
+        playBtn.textContent = '▶ 再生';
+        cancelAnimationFrame(animId);
+      }
+    });
+
+    document.getElementById('stepBtn').addEventListener('click', () => {
+      if (!playing) { step(); render(); }
+    });
+
+    document.getElementById('speed').addEventListener('input', e => {
+      document.getElementById('speedVal').textContent = e.target.value;
+    });
+
+    // Presets
+    const presets = {
+      glider: [[1,0],[2,1],[0,2],[1,2],[2,2]],
+      pulsar: [
+        [2,0],[3,0],[4,0],[8,0],[9,0],[10,0],
+        [0,2],[5,2],[7,2],[12,2],
+        [0,3],[5,3],[7,3],[12,3],
+        [0,4],[5,4],[7,4],[12,4],
+        [2,5],[3,5],[4,5],[8,5],[9,5],[10,5],
+        [2,7],[3,7],[4,7],[8,7],[9,7],[10,7],
+        [0,8],[5,8],[7,8],[12,8],
+        [0,9],[5,9],[7,9],[12,9],
+        [0,10],[5,10],[7,10],[12,10],
+        [2,12],[3,12],[4,12],[8,12],[9,12],[10,12]
+      ],
+      rpentomino: [[1,0],[2,0],[0,1],[1,1],[1,2]]
+    };
+
+    function placePattern(pattern, offX, offY) {
+      grid.fill(0);
+      generation = 0;
+      pattern.forEach(([x, y]) => {
+        const px = (x + offX + COLS) % COLS;
+        const py = (y + offY + ROWS) % ROWS;
+        grid[idx(px, py)] = 1;
+      });
+      render();
+    }
+
+    document.getElementById('loadPreset').addEventListener('click', () => {
+      const p = document.getElementById('preset').value;
+      if (p === 'random') {
+        randomize();
+      } else {
+        placePattern(presets[p], Math.floor(COLS / 2) - 6, Math.floor(ROWS / 2) - 6);
+      }
+    });
+
+    function randomize() {
+      grid.fill(0);
+      generation = 0;
+      for (let i = 0; i < grid.length; i++) {
+        grid[i] = Math.random() < 0.3 ? 1 : 0;
+      }
+      render();
+    }
+
+    document.getElementById('clearBtn').addEventListener('click', () => {
+      grid.fill(0); generation = 0; render();
+    });
+    document.getElementById('randomBtn').addEventListener('click', randomize);
+
+    // Click/drag to draw
+    function getCellPos(e) {
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = W / rect.width, scaleY = H / rect.height;
+      return {
+        cx: Math.floor((e.clientX - rect.left) * scaleX / CELL_W),
+        cy: Math.floor((e.clientY - rect.top) * scaleY / CELL_H)
+      };
+    }
+
+    canvas.addEventListener('mousedown', e => {
+      mouseDown = true;
+      const { cx, cy } = getCellPos(e);
+      if (cx >= 0 && cx < COLS && cy >= 0 && cy < ROWS) {
+        drawValue = grid[idx(cx, cy)] ? 0 : 1;
+        grid[idx(cx, cy)] = drawValue;
+        render();
+      }
+    });
+    canvas.addEventListener('mousemove', e => {
+      if (!mouseDown) return;
+      const { cx, cy } = getCellPos(e);
+      if (cx >= 0 && cx < COLS && cy >= 0 && cy < ROWS) {
+        grid[idx(cx, cy)] = drawValue;
+        render();
+      }
+    });
+    canvas.addEventListener('mouseup', () => { mouseDown = false; });
+    canvas.addEventListener('mouseleave', () => { mouseDown = false; });
+
+    // Init
+    placePattern(presets.glider, Math.floor(COLS / 2) - 2, Math.floor(ROWS / 2) - 2);
+  })();
+  </script>
+</body>
+</html>
